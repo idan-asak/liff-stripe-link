@@ -122,7 +122,9 @@
         async function linkByToken(token) {
             showStatus("loading", "連携処理中...");
             try {
-                const resp = await fetch(API_BASE + "/api/stripe-link/by-token", {
+                const url = API_BASE + "/api/stripe-link/by-token";
+                showStatus("loading", "API呼び出し中: " + url);
+                const resp = await fetch(url, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ line_user_id: lineUserId, token: token }),
@@ -144,7 +146,7 @@
                     await cascadeLink();
                 }
             } catch (e) {
-                showStatus("error", "通信エラー: " + e.message);
+                showStatus("error", "通信エラー: " + e.name + ": " + e.message + " | URL: " + API_BASE + " | UserID: " + (lineUserId || "null"));
             }
         }
 
