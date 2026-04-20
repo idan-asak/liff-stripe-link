@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stripe-LINE 連携</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: flex-start;
+            padding: 20px;
+        }
+        .container { width: 100%; max-width: 400px; margin-top: 10px; }
+        .card {
+            background: white; border-radius: 16px; padding: 24px;
+            margin-bottom: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.1);
+        }
+        .title {
+            font-size: 18px; font-weight: 700; color: #333;
+            text-align: center; margin-bottom: 16px;
+        }
+        .description {
+            font-size: 14px; color: #666; line-height: 1.6;
+            margin-bottom: 20px; text-align: center;
+        }
+        .status {
+            text-align: center; padding: 16px; border-radius: 12px;
+            font-size: 14px; font-weight: 600; margin-bottom: 16px;
+        }
+        .status.success { background: #d4edda; color: #155724; }
+        .status.error { background: #f8d7da; color: #721c24; }
+        .status.loading { background: #fff3cd; color: #856404; }
+        .email-section { display: none; }
+        .form-group { margin-bottom: 16px; }
+        .form-group label {
+            display: block; font-size: 13px; font-weight: 600;
+            color: #555; margin-bottom: 6px;
+        }
+        .form-group input[type="email"] {
+            width: 100%; padding: 11px; border: 2px solid #e0e0e0;
+            border-radius: 10px; font-size: 15px; color: #333; background: #fafafa;
+        }
+        .form-group input:focus { border-color: #667eea; outline: none; }
+        .btn {
+            width: 100%; padding: 14px; border: none; border-radius: 12px;
+            font-size: 15px; font-weight: 700; color: white; cursor: pointer;
+            background: linear-gradient(135deg, #667eea, #764ba2);
+        }
+        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        .btn-secondary {
+            background: linear-gradient(135deg, #43e97b, #38f9d7); color: #333;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="card">
+            <div class="title">Stripe-LINE 連携</div>
+            <div id="status" class="status loading">LINE情報を取得中...</div>
+
+            <!-- トークン方式の結果表示 -->
+            <div id="token-result" style="display:none;">
+                <div class="description" id="result-message"></div>
+            </div>
+
+            <!-- カスケード方式: メール入力 -->
+            <div id="email-section" class="email-section">
+                <div class="description">
+                    Stripeに登録したメールアドレスを入力して、<br>
+                    LINEアカウントと連携してください。
+                </div>
+                <div class="form-group">
+                    <label>Stripe登録メールアドレス</label>
+                    <input type="email" id="email-input" placeholder="example@mail.com">
+                </div>
+                <button class="btn" id="email-submit" onclick="submitEmail()">連携する</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+    <script>
+        // LIFF ID は環境に合わせて変更
+        const LIFF_ID = "2006372055-1rYAwpea";
+        const API_BASE = "https://asa-plant.com";
+
+        let lineUserId = "";
+
+        async function init() {
+            try {
+                await liff.init({ liffId: LIFF_ID });
+
+                if (!liff.isLoggedIn()) {
+                    liff.login();
+                    return;
+                }
+
+                const profile = await liff.getProfile();
+                lineUserId = profile.userId;
+
+                // URL パラメータからトークンを取得
+                const params = new URLSearchParams(window.location.search);
+                const token = params.get("token");
+
+                if (token) {
+                    // トークン方式
+                    await linkByToken(token);
+                } else {
+                    // カスケード方式: まず LINE メールで自動照合を試みる
+                    await cascadeLink();
+                }
+            } catch (e) {
+                showStatus("error", "初期化に失敗しました: " + e.message);
+            }
+        }
+
+        async function linkByToken(token) {
+            showStatus("loading", "連携処理中...");
+            try {
+                const resp = await fetch(API_BASE + "/api/stripe-link/by-token", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ line_user_id: lineUserId, token: token }),
+                });
+                const data = await resp.json();
+
+                if (resp.ok) {
+                    if (data.status === "already_linked") {
+                        showStatus("success", "既に連携済みです");
+                    } else {
+                        showStatus("success", "連携が完了しました！");
+                        document.getElementById("result-message").textContent =
+                            data.customer_name + " さんのアカウントと連携しました。";
+                        document.getElementById("token-result").style.display = "block";
+                    }
+                } else {
+                    showStatus("error", data.detail || "連携に失敗しました");
+                    // トークンが無効な場合はカスケードに切り替え
+                    await cascadeLink();
+                }
+            } catch (e) {
+                showStatus("error", "通信エラー: " + e.message);
+            }
+        }
+
+        async function cascadeLink() {
+            showStatus("loading", "自動照合を試みています...");
+
+            // LIFF email scope で LINE メール取得を試みる
+            try {
+                const idToken = liff.getDecodedIDToken();
+                if (idToken && idToken.email) {
+                    // LINE メールで Stripe 照合
+                    const resp = await fetch(API_BASE + "/api/stripe-link/by-email", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ line_user_id: lineUserId, email: idToken.email }),
+                    });
+                    const data = await resp.json();
+
+                    if (resp.ok && data.status === "ok") {
+                        showStatus("success", "自動連携が完了しました！");
+                        document.getElementById("result-message").textContent =
+                            data.customer_name + " さんのアカウントと連携しました。";
+                        document.getElementById("token-result").style.display = "block";
+                        return;
+                    }
+                }
+            } catch (e) {
+                // LINE メール取得失敗は想定内（email scope 未設定の場合）
+            }
+
+            // 自動照合できなかった場合 → メール手入力フォームを表示
+            showStatus("loading", "自動照合できませんでした。メールアドレスを入力してください。");
+            document.getElementById("email-section").style.display = "block";
+        }
+
+        async function submitEmail() {
+            const email = document.getElementById("email-input").value.trim();
+            if (!email) {
+                showStatus("error", "メールアドレスを入力してください");
+                return;
+            }
+
+            const btn = document.getElementById("email-submit");
+            btn.disabled = true;
+            showStatus("loading", "照合中...");
+
+            try {
+                const resp = await fetch(API_BASE + "/api/stripe-link/by-email", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ line_user_id: lineUserId, email: email }),
+                });
+                const data = await resp.json();
+
+                if (resp.ok && data.status === "ok") {
+                    showStatus("success", "連携が完了しました！");
+                    document.getElementById("email-section").style.display = "none";
+                    document.getElementById("result-message").textContent =
+                        data.customer_name + " さんのアカウントと連携しました。";
+                    document.getElementById("token-result").style.display = "block";
+                } else {
+                    showStatus("error", data.detail || "該当するサブスクリプションが見つかりませんでした");
+                    btn.disabled = false;
+                }
+            } catch (e) {
+                showStatus("error", "通信エラー: " + e.message);
+                btn.disabled = false;
+            }
+        }
+
+        function showStatus(type, message) {
+            const el = document.getElementById("status");
+            el.className = "status " + type;
+            el.textContent = message;
+        }
+
+        init();
+    </script>
+</body>
+</html>
